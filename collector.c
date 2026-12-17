@@ -8,6 +8,7 @@
 #include <netinet/in.h>
 #include <string.h>
 #include <fcntl.h>
+#include <signal.h>
 
 #define BUFSIZE 128
 #define LINEMAX 64
@@ -16,6 +17,7 @@ char line[LINEMAX]; //
 size_t line_len = 0; //
 
 int main(){
+	signal(SIGPIPE, SIG_IGN); //
 	int fd;
 	ssize_t ret;
 	int discarding = 0;
