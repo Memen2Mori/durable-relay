@@ -13,11 +13,13 @@
 #define BUFSIZE 128
 #define LINEMAX 64
 
+static int connect_to_server(const struct sockaddr_in *addr);
+
 char line[LINEMAX]; //
 size_t line_len = 0; //
 
 int main(){
-	signal(SIGPIPE, SIG_IGN); //
+	signal(SIGPIPE, SIG_IGN);
 	int fd;
 	ssize_t ret;
 	int discarding = 0;
@@ -29,10 +31,8 @@ int main(){
 	}
 	lseek(fd,0,SEEK_END);//
 
-//S3-1 begin
-	int socketfd = socket(AF_INET, SOCK_STREAM, 0);
-	if(socketfd < 0){ perror("socket err"); exit(1);}
-
+//	int socketfd = socket(AF_INET, SOCK_STREAM, 0);
+//	if(socketfd < 0){ perror("socket err"); exit(1);}
 	struct sockaddr_in recvaddr;
 	memset(&recvaddr, 0, sizeof(recvaddr));
 
@@ -41,9 +41,10 @@ int main(){
 //	recvaddr.sin_addr.s_addr = htonl(INADDR_ANY);
 	inet_pton(AF_INET,"127.0.0.1", &recvaddr.sin_addr);//
 
-	if(connect(socketfd, (struct sockaddr*)&recvaddr, sizeof(recvaddr)) < 0){perror("connect err"); exit(1);}
-	
-//S3-1 end
+//	if(connect(socketfd, (struct sockaddr*)&recvaddr, sizeof(recvaddr)) < 0){perror("connect err"); exit(1);}
+//S5-2 begin restruct
+	int socketfd = connect_to_server(&recvaddr);
+//S5-2 end restruct		
 
 	while(1){
 		ret = read(fd,buf,sizeof(buf));
@@ -59,13 +60,20 @@ int main(){
 				if(discarding == 0){ //
 					line[line_len] = '\0';
 //					printf("%s\n",line);
-//S3-2 begin
-
 					char out[LINEMAX + 2];
 					int out_len = snprintf(out, sizeof(out), "%s\n", line); //
-					if(send(socketfd, out, out_len, 0) < 0){ perror("send err"); exit(1);} //
+//S5-1 begin
+					ssize_t send_len =  0; //记录已发出
+					while(send_len < out_len){ //NOTE.循环发，解决部分写入问题
+						ssize_t n = send(socketfd, out + send_len, out_len-send_len, 0); //下次从记录处发送
+						if(n < 0){ //每次已发出n个字节
+							close(socketfd);
+							socketfd = connect_to_server(&recvaddr);
+						}
+						send_len+=n; //每次记录
+					}
+//S5-2 end
 
-//S3-2 end
 				}
 				discarding = 0;
 				line_len = 0;
@@ -87,3 +95,28 @@ int main(){
 
 	return 0;
 }
+
+//S5-3 begin restruct
+static int connect_to_server(const struct sockaddr_in *addr){
+	int socketfd;
+	while(1){
+		socketfd = socket(AF_INET,SOCK_STREAM, 0);
+		if(socketfd < 0){ //NOTE.应对socket失败的情况，重试
+			perror("socket err, but retry");
+			sleep(1);
+			continue;
+		}
+
+		if(connect(socketfd, (struct sockaddr*)addr, sizeof((*addr))) < 0){
+			close(socketfd);//NOTE.应对socket成功，但connect失败，就需要关掉，回到while循环头，防止fd泄漏
+			usleep(1000 * 1000);
+			fprintf(stderr,"Connecting...1s\n");
+		}else{
+			fprintf(stderr,"Connect Success!\n");
+			return socketfd;	
+		}
+	}
+}
+//S5-3 end restruct
+
+

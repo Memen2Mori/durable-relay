@@ -35,7 +35,7 @@ int main(){
 			perror("write .data.txt err");
 			exit(1);
 		}
-		usleep(1 * 1000); //100ms		
+		usleep(100 * 1000); //100ms		
 	}
 	return 0;
 }
