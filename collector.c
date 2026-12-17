@@ -12,18 +12,48 @@
 #include <time.h>
 
 #define BUFSIZE 128
-#define LINEMAX 64
+#define LINEMAX 512
+
+//S8-1 begin
+struct config{
+	char source_path[256];
+	char pending_path[256];
+	int fsync_every_n;
+	char server_host[64];
+	int server_port;
+	int reconnect_interval_sec;
+	int poll_interval_ms;
+	int max_line_len;
+};
+static char *trim(char* s);
+
+static int parse_int(const char *s, int min, int max, int *result);
+static int copy_str(char *dst, size_t dstlen, const char *src);
+
+static void config_set_default(struct config *cfg);
+static int config_load(const char*path, struct config *cfg);
+
+
+//S8-1 end
 
 static int try_connect(const struct sockaddr_in *addr);
 static int flush_pending(int sockfd, int pfd);
 
-char line[LINEMAX]; //
-size_t line_len = 0; //
+char line[LINEMAX];
+size_t line_len = 0;
 int connected = 0;
 time_t last_try = 0;
-
+int pending_line_count = 0;
 
 int main(){
+//S8-3 begin
+	struct config cfg;
+	if(config_load("./collector.conf", &cfg) < 0){ fprintf(stderr,"config err, exit!\n"); exit(1);}
+
+
+	if(cfg.max_line_len > LINEMAX){fprintf(stderr, "max_line_len 超过编译上限 %d\n", LINEMAX); exit(1);}
+//S8-3 end
+
 	signal(SIGPIPE, SIG_IGN);
 	int fd, pendingfd;
 	ssize_t ret;
@@ -31,61 +61,54 @@ int main(){
 	char buf[BUFSIZE];
 	int socketfd = -1;
 
-	fd = open("./data.txt",O_RDONLY);
+	fd = open(cfg.source_path,O_RDONLY); //cfg1.
 	if(fd < 0){
 		perror("open ./data.txt err");
 		exit(1);
 	}
-//S6-2 begin
-	pendingfd = open("./pending.log", O_RDWR | O_CREAT | O_APPEND, 0664);
+	pendingfd = open(cfg.pending_path, O_RDWR | O_CREAT | O_APPEND, 0664); //cfg2.
 	if(pendingfd < 0){
 		perror("open ./pending.log err");
 		close(fd);
 		exit(1);
 }
-//S6-2 end
-
-	lseek(fd,0,SEEK_END);//
-
+	lseek(fd,0,SEEK_END);
 	struct sockaddr_in recvaddr;
 	memset(&recvaddr, 0, sizeof(recvaddr));
 
 	recvaddr.sin_family = AF_INET;
-	recvaddr.sin_port = htons(8080);
-	inet_pton(AF_INET,"127.0.0.1", &recvaddr.sin_addr);//
+	recvaddr.sin_port = htons(cfg.server_port); //cfg3.
+	inet_pton(AF_INET,cfg.server_host, &recvaddr.sin_addr); //cfg4.
 
 	while((socketfd = try_connect(&recvaddr)) < 0){
 		fprintf(stderr,"Connecting...1s\n");
 		sleep(1);
 	}
 	connected = 1;
-//S6-4 begin
+
 	if(flush_pending(socketfd, pendingfd) < 0){
 		connected = 0;
 		close(socketfd);
 		socketfd = -1;
 		fprintf(stderr,"pendingsend err");
 	}
-//S6-4 end
+
 	while(1){
 		if(!connected){
-			time_t now_time = time(NULL); //NOTE. sec
-			if((now_time - last_try) >= 1){
+			time_t now_time = time(NULL);
+			if((now_time - last_try) >= cfg.reconnect_interval_sec){ //cfg5.
 				last_try = now_time;
 				if((socketfd = try_connect(&recvaddr)) < 0){
 					fprintf(stderr,"Try Reconnecting...1s\n");
 				}else{
 					connected = 1;
 					fprintf(stderr,"Try Reconnected!\n");
-//S6-5 begin
 					if(flush_pending(socketfd, pendingfd) < 0){
 						connected = 0;
 						close(socketfd);
 						socketfd = -1;
 						fprintf(stderr,"pendingsend err");
 					}
-//S6-5 end
-/* ... ... */
 				}
 			}	
 		}
@@ -94,7 +117,7 @@ int main(){
 			perror("read ./data.txt err");
 			exit(1);
 		}else if(ret == 0){ //
-			usleep(50 * 1000);
+			usleep(cfg.poll_interval_ms * 1000); //cfg.6
 			continue;
 		}		
 		for(ssize_t i=0; i<ret; i++){ //
@@ -102,14 +125,13 @@ int main(){
 				if(discarding == 0){ //
 					line[line_len] = '\0';
 					char out[LINEMAX + 2];
-					int out_len = snprintf(out, sizeof(out), "%s\n", line); //
-					ssize_t send_len =  0; //记录已发出
+					int out_len = snprintf(out, sizeof(out), "%s\n", line);
+					ssize_t send_len =  0;
 					ssize_t write_len = 0;
 					if(connected){
-						while(send_len < out_len){ //NOTE.循环发，解决部分写入问题
+						while(send_len < out_len){
 							ssize_t n = send(socketfd, out + send_len, out_len-send_len, 0);
 							if(n < 0){
-								fprintf(stderr, "[断线时正在发]: %s", out);   /* out 自带 \n */
 								close(socketfd);
 								socketfd = -1;
 								connected = 0;
@@ -118,7 +140,7 @@ int main(){
 							}else if(n == 0){ break; }
 							send_len+=n;
 						}
-//S6-1 begin
+
 					}else{
 						while(write_len < out_len){
 							ssize_t m = write(pendingfd, out + write_len, out_len-write_len);
@@ -128,8 +150,11 @@ int main(){
 							}else if(m == 0){ break; }
 							write_len += m;
 						}
+						if(++pending_line_count >= cfg.fsync_every_n){ //cfg.7
+							if(fsync(pendingfd) < 0){ perror("fsync");}
+							pending_line_count = 0;
+						}
 					}
-//S6-1 end
 				}
 				discarding = 0;
 				line_len = 0;
@@ -138,11 +163,11 @@ int main(){
 
 			if(discarding == 1) continue;
 
-			if(line_len < sizeof(line)-1){ //
+			if(line_len < (size_t)cfg.max_line_len - 1){ //cfg.8
 				line[line_len] = buf[i];
 				line_len++; 
 			}else{ //
-				fprintf(stderr,"警告: 单行超过 %zu 字节,已丢弃\n",sizeof(line)-1);
+				fprintf(stderr,"警告: 单行超过 %zu 字节,已丢弃\n",cfg.max_line_len-1);
 				discarding =1;
 				line_len = 0;
 			}		
@@ -183,12 +208,111 @@ static int flush_pending(int sockfd, int pfd){
 			off += m;
 		}
 	}	
-
 	if(ftruncate(pfd, 0) < 0){ perror("flush_pending ftruncate err"); return -1;}
+	if (fsync(pfd) < 0) { perror("fsync"); return -1; }
 	if(lseek(pfd, 0, SEEK_SET) == (off_t)-1){perror("flush_pending lseek err"); return -1;}
 	
 	return 0;
 }
+//S8-2 begin
+static char* trim(char* s){
+//	while(*s==' '||*s=='\t'||*s=='\r'||*s=='\n') s++;
+	while(*s==' '||*s=='\t') s++;
+	char *end = s + strlen(s);
+	while(end > s &&(end[-1]== '\t' || end[-1]=='\r' || end[-1]== '\n' || end[-1]== ' ')) end--;
+	*end = '\0';
+	return s;
+}
 
+static void config_set_default(struct config *cfg){
+	snprintf(cfg->source_path, sizeof(cfg->source_path), "./data.txt");
+	snprintf(cfg->pending_path, sizeof(cfg->pending_path), "./pending.log");
+	cfg->fsync_every_n = 10;
+	snprintf(cfg->server_host, sizeof(cfg->server_host), "127.0.0.1");
+	cfg->server_port = 8080;
+	cfg->reconnect_interval_sec = 1;
+	cfg->poll_interval_ms = 50;
+	cfg->max_line_len = 256;
+}
+
+static int parse_int(const char *s, int min, int max, int *result){
+	if(s == NULL || result == NULL) return -1;
+
+	char *end = NULL;
+	long v = strtol(s, &end, 10);
+	if( end == s || *end != '\0'){ fprintf(stderr, "strtol result illegal!\n"); return -1;}
+
+	if( v<min || v>max){ fprintf(stderr, "strtol result over range[%d,%d]\n", min,max); return -1;}
+
+	*result = (int)v;
+	return 0;
+}
+static int copy_str(char *dst, size_t dstlen, const char *src){
+	if(src == NULL || dst == NULL) return -1;
+	if (*src == '\0') {
+    		fprintf(stderr, "值不能为空\n");
+    		return -1;
+	}
+
+	if(strlen(src)+1 > dstlen){ fprintf(stderr,"fnprintf err\n"); return -1;}
+
+	snprintf(dst, dstlen, "%s", src);
+	return 0;
+}
+
+static int config_load(const char* path, struct config *cfg){
+
+	if(cfg == NULL) return -1;
+	config_set_default(cfg);
+
+	FILE * fp = fopen(path, "r");
+	if(fp == NULL){ perror("config_load fopen err"); return -1; }
+
+	char line[256];
+	int lineno = 0;
+
+	while(fgets(line,sizeof(line), fp)){
+		++lineno;
+		char *s = trim(line);
+		s[strcspn(s, "\r\n")] = '\0';
+
+		if(*s == '\0' || *s == '#') continue;
+
+		char *eq = strchr(s, '=');
+		if(eq == NULL){ fprintf(stderr,"cannot find =\n"); fclose(fp); return -1; }
+
+		*eq = '\0';
+
+		char *key = trim(s);
+		char *val = trim(eq+1);
+
+		int ret = 0;
+		if(!strcmp(key,"source_path")){
+			ret = copy_str(cfg->source_path, sizeof(cfg->source_path),val);
+		}else if(!strcmp(key,"pending_path")){
+			ret = copy_str(cfg->pending_path, sizeof(cfg->pending_path),val);
+		}else if(!strcmp(key,"fsync_every_n")){
+			ret = parse_int(val, 1 , 20 , &cfg->fsync_every_n);
+		}else if(!strcmp(key,"server_host")){
+			ret = copy_str(cfg->server_host, sizeof(cfg->server_host),val);
+		}else if(!strcmp(key,"server_port")){
+			ret = parse_int(val, 1, 65535, &cfg->server_port);
+		}else if(!strcmp(key,"reconnect_interval_sec")){
+			ret = parse_int(val, 1 , 20 , &cfg->reconnect_interval_sec);
+		}else if(!strcmp(key,"poll_interval_ms")){
+			ret = parse_int(val, 1 , 10000 ,&cfg->poll_interval_ms);
+		}else if(!strcmp(key,"max_line_len")){
+			ret = parse_int(val, 64 , 512 , &cfg->max_line_len);
+		}else{
+			fprintf(stderr, "第 %d 行: 未知配置项 %s，忽略\n", lineno, key);
+		}
+		if(ret < 0){
+			fclose(fp);
+			return -1;
+		}
+	}
+	fclose(fp);
+	return 0;
+}
 
 
