@@ -35,7 +35,6 @@ static int config_load(const char*path, struct config *cfg);
 static int try_connect(const struct sockaddr_in *addr);
 static int flush_pending(int sockfd, int pfd);
 
-//S8-2 begin
 enum {LOG_DEBUG=0, LOG_INFO, LOG_WARN, LOG_ERR};
 static int g_log_level = LOG_INFO;
 
@@ -43,30 +42,22 @@ static void log_set_level(int log_level){g_log_level = log_level;}
 static void log_msg(int level, const char*file, int line, const char *fmt, ...){
 	if(level < g_log_level){ return; }
 
-	static const char *names[] = {"DEBUG", "INFO ", "WARN ", "ERROR"}; //NOTE. static = g, avoid repeat defining;
+	static const char *names[] = {"DEBUG", "INFO ", "WARN ", "ERROR"}; 
 	const char *name = (level>=0 && level<=3) ? names[level] : "??????";
-/*
-	if(level>=0 && level <= 3) const char *name = names[level];
-	else const char *name = "??????"
-
-*/
 
 	time_t t = time(NULL);
 	struct tm tmv;
-	localtime_r(&t, &tmv); //NOTE. time_t ->get-> Y-M-D H:M:S struct tm
+	localtime_r(&t, &tmv);
 	char ts[32];
-	strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmv); //NOTE. struct tm ->get-> char timeformat
-
+	strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmv);
 	fprintf(stderr,"[%s] [%s] %s:%d   ", ts, name, file, line);
 
-	va_list ap; //NOTE. para*
-	va_start(ap, fmt); //NOTE. para* = fmt++
-	vfprintf(stderr,fmt,ap); //NOTE. for(fmt){ get *(ap++) }; printf(stderr, fmt, all ap);
-	va_end(ap); //NOTE. close para*
+	va_list ap;
+	va_start(ap, fmt);
+	vfprintf(stderr,fmt,ap);
+	va_end(ap);
 
-//	fputc('\n', stderr);
-	fprintf(stderr,"\n");
-
+	fputc('\n', stderr);
 }
 
 #define LOGD(...) log_msg(LOG_DEBUG,__FILE__,__LINE__,__VA_ARGS__)
@@ -74,9 +65,7 @@ static void log_msg(int level, const char*file, int line, const char *fmt, ...){
 #define LOGW(...) log_msg(LOG_WARN,__FILE__,__LINE__,__VA_ARGS__)
 #define LOGE(...) log_msg(LOG_ERR,__FILE__,__LINE__,__VA_ARGS__)
 
-int conn_logged = 1;      /* 初值：启动时是连上的 */
-//S8-2 end
-
+int conn_logged = 1;
 char line[LINEMAX];
 size_t line_len = 0;
 int connected = 0;
@@ -87,10 +76,7 @@ int main(){
 	struct config cfg;
 	if(config_load("./collector.conf", &cfg) < 0){LOGE("配置加载失败，退出"); exit(1);}
 	if(cfg.max_line_len > LINEMAX){LOGE("max_line_len(%d) 超过编译上限(%d)", cfg.max_line_len, LINEMAX); exit(1);}
-
-//S8-6 begin
 	log_set_level(cfg.log_level);
-//S8-6 end
 
 	signal(SIGPIPE, SIG_IGN);
 	int fd, pendingfd;
@@ -206,6 +192,11 @@ static int try_connect(const struct sockaddr_in *addr){
 }
 
 static int flush_pending(int sockfd, int pfd){
+//S9-1 run_d.sh begin
+	struct timespec t0, t1;
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	size_t total = 0;
+//S9-1 run_d.sh end
 	if(lseek(pfd, 0, SEEK_SET) == (off_t)-1){LOGE("flush_pending lseek 失败: %s", strerror(errno)); return -1;}
 
 	while(1){
@@ -219,17 +210,24 @@ static int flush_pending(int sockfd, int pfd){
 			ssize_t m = send(sockfd, tmp+off, n-off, 0);
 			if(m <= 0){ LOGE("补发发送失败: %s", strerror(errno)); return -1; }
 			off += m;
+			total += m; // S9-2 new
 		}
 	}	
 	if(ftruncate(pfd, 0) < 0){LOGE("清空缓存失败: %s", strerror(errno)); return -1;}
 	if (fsync(pfd) < 0) {LOGE("清空后 fsync 失败: %s", strerror(errno)); return -1; }
 	if(lseek(pfd, 0, SEEK_SET) == (off_t)-1){LOGE("flush_pending 复位失败: %s", strerror(errno)); return -1;}
+
+//S9-3 begin
+	clock_gettime(CLOCK_MONOTONIC, &t1);
+	double ms = (t1.tv_sec - t0.tv_sec) * 1000.0
+              + (t1.tv_nsec - t0.tv_nsec) / 1e6;
+	LOGI("补发完成: %zu 字节, 耗时 %.2f ms", total, ms);
+//S9-3 end
 	
 	return 0;
 }
 
 static char* trim(char* s){
-//	while(*s==' '||*s=='\t'||*s=='\r'||*s=='\n') s++;
 	while(*s==' '||*s=='\t') s++;
 	char *end = s + strlen(s);
 	while(end > s &&(end[-1]== '\t' || end[-1]=='\r' || end[-1]== '\n' || end[-1]== ' ')) end--;
@@ -245,9 +243,7 @@ static void config_set_default(struct config *cfg){
 	cfg->reconnect_interval_sec = 1;
 	cfg->poll_interval_ms = 50;
 	cfg->max_line_len = 256;
-//S8-3 begin
 	cfg->log_level = 1;
-//S8-3 end
 }
 static int parse_int(const char *s, int min, int max, int *result){
 	if(s == NULL || result == NULL) return -1;
@@ -317,10 +313,8 @@ static int config_load(const char* path, struct config *cfg){
 			ret = parse_int(val, 1 , 10000 ,&cfg->poll_interval_ms);
 		}else if(!strcmp(key,"max_line_len")){
 			ret = parse_int(val, 64 , 512 , &cfg->max_line_len);
-//S8-4 begin
 		}else if(!strcmp(key,"log_level")){
 			ret = parse_int(val, 0, 3 , &cfg->log_level);
-//S8-4 end
 		}else{
 			LOGW("第 %d 行: 未知配置项 '%s'，已忽略", lineno, key);
 		}

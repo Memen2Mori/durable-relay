@@ -8,9 +8,17 @@
 #include <time.h>
 
 #define BUFSIZE 32
-#define DELAY_100MS (100 * 1000)
+//#define DELAY_100MS (100 * 1000)
 
-int main(){
+int main(int argc, char **argv){
+//S9-1 run_b.sh begin
+	int interval_ms = 100;
+	if (argc > 1) { 
+		interval_ms = atoi(argv[1]);
+        	if (interval_ms <= 0) interval_ms = 100;
+    	}
+//S9-1 run_b.sh end
+
 	int number = 0;
 	int tem = 25;
 	int fd;
@@ -37,7 +45,7 @@ int main(){
 			perror("write .data.txt err");
 			exit(1);
 		}
-		usleep(DELAY_100MS);
+		usleep(interval_ms * 1000);
 	}
 	return 0;
 }
