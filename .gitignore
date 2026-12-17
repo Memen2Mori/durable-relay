@@ -1,0 +1,14 @@
+# 编译产物
+collector
+receiver
+fake_device
+*.o
+
+# 运行时数据
+data.txt
+pending.log
+*.log
+
+# 编辑器/临时
+*.swp
+*~
