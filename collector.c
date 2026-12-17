@@ -10,11 +10,12 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <time.h>
+#include <stdarg.h> //S8-1 INCLUDE
+#include <errno.h>
 
 #define BUFSIZE 128
 #define LINEMAX 512
 
-//S8-1 begin
 struct config{
 	char source_path[256];
 	char pending_path[256];
@@ -24,20 +25,57 @@ struct config{
 	int reconnect_interval_sec;
 	int poll_interval_ms;
 	int max_line_len;
+	int log_level;
 };
 static char *trim(char* s);
-
 static int parse_int(const char *s, int min, int max, int *result);
 static int copy_str(char *dst, size_t dstlen, const char *src);
-
 static void config_set_default(struct config *cfg);
 static int config_load(const char*path, struct config *cfg);
-
-
-//S8-1 end
-
 static int try_connect(const struct sockaddr_in *addr);
 static int flush_pending(int sockfd, int pfd);
+
+//S8-2 begin
+enum {LOG_DEBUG=0, LOG_INFO, LOG_WARN, LOG_ERR};
+static int g_log_level = LOG_INFO;
+
+static void log_set_level(int log_level){g_log_level = log_level;}
+static void log_msg(int level, const char*file, int line, const char *fmt, ...){
+	if(level < g_log_level){ return; }
+
+	static const char *names[] = {"DEBUG", "INFO ", "WARN ", "ERROR"}; //NOTE. static = g, avoid repeat defining;
+	const char *name = (level>=0 && level<=3) ? names[level] : "??????";
+/*
+	if(level>=0 && level <= 3) const char *name = names[level];
+	else const char *name = "??????"
+
+*/
+
+	time_t t = time(NULL);
+	struct tm tmv;
+	localtime_r(&t, &tmv); //NOTE. time_t ->get-> Y-M-D H:M:S struct tm
+	char ts[32];
+	strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmv); //NOTE. struct tm ->get-> char timeformat
+
+	fprintf(stderr,"[%s] [%s] %s:%d   ", ts, name, file, line);
+
+	va_list ap; //NOTE. para*
+	va_start(ap, fmt); //NOTE. para* = fmt++
+	vfprintf(stderr,fmt,ap); //NOTE. for(fmt){ get *(ap++) }; printf(stderr, fmt, all ap);
+	va_end(ap); //NOTE. close para*
+
+//	fputc('\n', stderr);
+	fprintf(stderr,"\n");
+
+}
+
+#define LOGD(...) log_msg(LOG_DEBUG,__FILE__,__LINE__,__VA_ARGS__)
+#define LOGI(...) log_msg(LOG_INFO,__FILE__,__LINE__,__VA_ARGS__)
+#define LOGW(...) log_msg(LOG_WARN,__FILE__,__LINE__,__VA_ARGS__)
+#define LOGE(...) log_msg(LOG_ERR,__FILE__,__LINE__,__VA_ARGS__)
+
+int conn_logged = 1;      /* 初值：启动时是连上的 */
+//S8-2 end
 
 char line[LINEMAX];
 size_t line_len = 0;
@@ -46,13 +84,13 @@ time_t last_try = 0;
 int pending_line_count = 0;
 
 int main(){
-//S8-3 begin
 	struct config cfg;
-	if(config_load("./collector.conf", &cfg) < 0){ fprintf(stderr,"config err, exit!\n"); exit(1);}
+	if(config_load("./collector.conf", &cfg) < 0){LOGE("配置加载失败，退出"); exit(1);}
+	if(cfg.max_line_len > LINEMAX){LOGE("max_line_len(%d) 超过编译上限(%d)", cfg.max_line_len, LINEMAX); exit(1);}
 
-
-	if(cfg.max_line_len > LINEMAX){fprintf(stderr, "max_line_len 超过编译上限 %d\n", LINEMAX); exit(1);}
-//S8-3 end
+//S8-6 begin
+	log_set_level(cfg.log_level);
+//S8-6 end
 
 	signal(SIGPIPE, SIG_IGN);
 	int fd, pendingfd;
@@ -62,16 +100,11 @@ int main(){
 	int socketfd = -1;
 
 	fd = open(cfg.source_path,O_RDONLY); //cfg1.
-	if(fd < 0){
-		perror("open ./data.txt err");
-		exit(1);
-	}
+	if(fd < 0){ LOGE("打开数据源 %s 失败: %s", cfg.source_path, strerror(errno)); exit(1); } // log1. e
+
 	pendingfd = open(cfg.pending_path, O_RDWR | O_CREAT | O_APPEND, 0664); //cfg2.
-	if(pendingfd < 0){
-		perror("open ./pending.log err");
-		close(fd);
-		exit(1);
-}
+	if(pendingfd < 0){ LOGE("打开缓存 %s 失败: %s", cfg.pending_path, strerror(errno)); close(fd); exit(1); } // log2. e
+
 	lseek(fd,0,SEEK_END);
 	struct sockaddr_in recvaddr;
 	memset(&recvaddr, 0, sizeof(recvaddr));
@@ -80,18 +113,11 @@ int main(){
 	recvaddr.sin_port = htons(cfg.server_port); //cfg3.
 	inet_pton(AF_INET,cfg.server_host, &recvaddr.sin_addr); //cfg4.
 
-	while((socketfd = try_connect(&recvaddr)) < 0){
-		fprintf(stderr,"Connecting...1s\n");
-		sleep(1);
-	}
+	while((socketfd = try_connect(&recvaddr)) < 0){ LOGW("启动连接失败，1 秒后重试"); sleep(1); } // log3. w
+	LOGI("启动连接成功");
 	connected = 1;
 
-	if(flush_pending(socketfd, pendingfd) < 0){
-		connected = 0;
-		close(socketfd);
-		socketfd = -1;
-		fprintf(stderr,"pendingsend err");
-	}
+	if(flush_pending(socketfd, pendingfd) < 0){ connected = 0; close(socketfd); socketfd = -1; LOGW("补发失败，连接断开"); conn_logged = 0;} // log4. w
 
 	while(1){
 		if(!connected){
@@ -99,22 +125,22 @@ int main(){
 			if((now_time - last_try) >= cfg.reconnect_interval_sec){ //cfg5.
 				last_try = now_time;
 				if((socketfd = try_connect(&recvaddr)) < 0){
-					fprintf(stderr,"Try Reconnecting...1s\n");
+					LOGD("重连接失败，1 秒后重试"); 
 				}else{
 					connected = 1;
-					fprintf(stderr,"Try Reconnected!\n");
+					if(!conn_logged){LOGI("重连成功"); conn_logged = 1; }// log5. i
 					if(flush_pending(socketfd, pendingfd) < 0){
 						connected = 0;
 						close(socketfd);
 						socketfd = -1;
-						fprintf(stderr,"pendingsend err");
+						if(conn_logged){LOGW("补发失败，连接断开"); conn_logged = 0; } 
 					}
 				}
 			}	
 		}
 		ret = read(fd,buf,sizeof(buf));
 		if(ret < 0){
-			perror("read ./data.txt err");
+			LOGE("读数据源失败: %s", strerror(errno)); // log6. e
 			exit(1);
 		}else if(ret == 0){ //
 			usleep(cfg.poll_interval_ms * 1000); //cfg.6
@@ -135,6 +161,7 @@ int main(){
 								close(socketfd);
 								socketfd = -1;
 								connected = 0;
+								if(conn_logged){ LOGW("连接断开，进入重连模式"); conn_logged = 0; }
 								write(pendingfd, out+send_len, out_len-send_len); //try1 ___ No Check!
 								break;
 							}else if(n == 0){ break; }
@@ -144,14 +171,12 @@ int main(){
 					}else{
 						while(write_len < out_len){
 							ssize_t m = write(pendingfd, out + write_len, out_len-write_len);
-							if(m < 0){
-								perror("write to pending.log err");
-								break;
+							if(m < 0){LOGE("写缓存失败: %s", strerror(errno)); break;// log7. e
 							}else if(m == 0){ break; }
 							write_len += m;
 						}
 						if(++pending_line_count >= cfg.fsync_every_n){ //cfg.7
-							if(fsync(pendingfd) < 0){ perror("fsync");}
+							if(fsync(pendingfd) < 0){LOGE("fsync 失败: %s", strerror(errno));} // log8. e
 							pending_line_count = 0;
 						}
 					}
@@ -163,14 +188,8 @@ int main(){
 
 			if(discarding == 1) continue;
 
-			if(line_len < (size_t)cfg.max_line_len - 1){ //cfg.8
-				line[line_len] = buf[i];
-				line_len++; 
-			}else{ //
-				fprintf(stderr,"警告: 单行超过 %zu 字节,已丢弃\n",cfg.max_line_len-1);
-				discarding =1;
-				line_len = 0;
-			}		
+			if(line_len < (size_t)cfg.max_line_len - 1){ line[line_len++] = buf[i]; //cfg.8
+			}else{ LOGW("单行超过 %d 字节，已丢弃", cfg.max_line_len - 1); discarding =1; line_len = 0; }		
 		}
 	}
 
@@ -180,41 +199,35 @@ int main(){
 static int try_connect(const struct sockaddr_in *addr){
 	int socketfd;
 	socketfd = socket(AF_INET,SOCK_STREAM, 0);
-	if(socketfd < 0){ //NOTE.应对socket失败的情况，重试
-		return -1;
-	}
+	if(socketfd < 0){ return -1; }
 
-	if(connect(socketfd, (struct sockaddr*)addr, sizeof((*addr))) < 0){
-		close(socketfd);
-		return -1;
-	}else{
-		return socketfd;	
-	}
+	if(connect(socketfd, (struct sockaddr*)addr, sizeof((*addr))) < 0){ close(socketfd); return -1;
+	}else{ return socketfd;	}
 }
 
 static int flush_pending(int sockfd, int pfd){
-	if(lseek(pfd, 0, SEEK_SET) == (off_t)-1){perror("flush_pending lseek err"); return -1;}
+	if(lseek(pfd, 0, SEEK_SET) == (off_t)-1){LOGE("flush_pending lseek 失败: %s", strerror(errno)); return -1;}
 
 	while(1){
 		char tmp[1024];
 		ssize_t n = read(pfd, tmp, sizeof(tmp));
-		if(n < 0){ perror("read ./pending.log err"); return -1;
+		if(n < 0){ LOGE("读缓存失败: %s", strerror(errno)); return -1;
 		}else if(n == 0){ break; }
 
 		int off = 0;
 		while(off < n){
 			ssize_t m = send(sockfd, tmp+off, n-off, 0);
-			if(m <= 0){ perror("send pending.log to server err"); return -1; }
+			if(m <= 0){ LOGE("补发发送失败: %s", strerror(errno)); return -1; }
 			off += m;
 		}
 	}	
-	if(ftruncate(pfd, 0) < 0){ perror("flush_pending ftruncate err"); return -1;}
-	if (fsync(pfd) < 0) { perror("fsync"); return -1; }
-	if(lseek(pfd, 0, SEEK_SET) == (off_t)-1){perror("flush_pending lseek err"); return -1;}
+	if(ftruncate(pfd, 0) < 0){LOGE("清空缓存失败: %s", strerror(errno)); return -1;}
+	if (fsync(pfd) < 0) {LOGE("清空后 fsync 失败: %s", strerror(errno)); return -1; }
+	if(lseek(pfd, 0, SEEK_SET) == (off_t)-1){LOGE("flush_pending 复位失败: %s", strerror(errno)); return -1;}
 	
 	return 0;
 }
-//S8-2 begin
+
 static char* trim(char* s){
 //	while(*s==' '||*s=='\t'||*s=='\r'||*s=='\n') s++;
 	while(*s==' '||*s=='\t') s++;
@@ -223,7 +236,6 @@ static char* trim(char* s){
 	*end = '\0';
 	return s;
 }
-
 static void config_set_default(struct config *cfg){
 	snprintf(cfg->source_path, sizeof(cfg->source_path), "./data.txt");
 	snprintf(cfg->pending_path, sizeof(cfg->pending_path), "./pending.log");
@@ -233,16 +245,18 @@ static void config_set_default(struct config *cfg){
 	cfg->reconnect_interval_sec = 1;
 	cfg->poll_interval_ms = 50;
 	cfg->max_line_len = 256;
+//S8-3 begin
+	cfg->log_level = 1;
+//S8-3 end
 }
-
 static int parse_int(const char *s, int min, int max, int *result){
 	if(s == NULL || result == NULL) return -1;
 
 	char *end = NULL;
 	long v = strtol(s, &end, 10);
-	if( end == s || *end != '\0'){ fprintf(stderr, "strtol result illegal!\n"); return -1;}
+	if( end == s || *end != '\0'){LOGE("'%s' 不是合法整数", s); return -1;}
 
-	if( v<min || v>max){ fprintf(stderr, "strtol result over range[%d,%d]\n", min,max); return -1;}
+	if( v<min || v>max){LOGE("值 %ld 超出范围 [%d, %d]", v, min, max); return -1;}
 
 	*result = (int)v;
 	return 0;
@@ -250,11 +264,11 @@ static int parse_int(const char *s, int min, int max, int *result){
 static int copy_str(char *dst, size_t dstlen, const char *src){
 	if(src == NULL || dst == NULL) return -1;
 	if (*src == '\0') {
-    		fprintf(stderr, "值不能为空\n");
+    		LOGE("值不能为空");
     		return -1;
 	}
 
-	if(strlen(src)+1 > dstlen){ fprintf(stderr,"fnprintf err\n"); return -1;}
+	if(strlen(src)+1 > dstlen){LOGE("值太长: %zu 字节，上限 %zu", strlen(src), dstlen - 1); return -1;}
 
 	snprintf(dst, dstlen, "%s", src);
 	return 0;
@@ -266,20 +280,20 @@ static int config_load(const char* path, struct config *cfg){
 	config_set_default(cfg);
 
 	FILE * fp = fopen(path, "r");
-	if(fp == NULL){ perror("config_load fopen err"); return -1; }
+	if(fp == NULL){LOGE("打开配置文件 %s 失败: %s", path, strerror(errno)); return -1; }
 
-	char line[256];
+	char cfgline[256];
 	int lineno = 0;
 
-	while(fgets(line,sizeof(line), fp)){
+	while(fgets(cfgline,sizeof(cfgline), fp)){
 		++lineno;
-		char *s = trim(line);
+		char *s = trim(cfgline);
 		s[strcspn(s, "\r\n")] = '\0';
 
 		if(*s == '\0' || *s == '#') continue;
 
 		char *eq = strchr(s, '=');
-		if(eq == NULL){ fprintf(stderr,"cannot find =\n"); fclose(fp); return -1; }
+		if(eq == NULL){ LOGE("第 %d 行: 缺少 '='", lineno); fclose(fp); return -1; }
 
 		*eq = '\0';
 
@@ -303,8 +317,12 @@ static int config_load(const char* path, struct config *cfg){
 			ret = parse_int(val, 1 , 10000 ,&cfg->poll_interval_ms);
 		}else if(!strcmp(key,"max_line_len")){
 			ret = parse_int(val, 64 , 512 , &cfg->max_line_len);
+//S8-4 begin
+		}else if(!strcmp(key,"log_level")){
+			ret = parse_int(val, 0, 3 , &cfg->log_level);
+//S8-4 end
 		}else{
-			fprintf(stderr, "第 %d 行: 未知配置项 %s，忽略\n", lineno, key);
+			LOGW("第 %d 行: 未知配置项 '%s'，已忽略", lineno, key);
 		}
 		if(ret < 0){
 			fclose(fp);
