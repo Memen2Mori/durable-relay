@@ -12,3 +12,8 @@ pending.log
 # 编辑器/临时
 *.swp
 *~
+
+# 实验副产物与二进制（不纳入版本管理）
+fsync-lab/
+orgin/
+collector_*
