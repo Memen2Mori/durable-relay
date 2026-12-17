@@ -8,6 +8,8 @@
 #include <time.h>
 
 #define BUFSIZE 32
+#define DELAY_100MS (100 * 1000)
+
 int main(){
 	int number = 0;
 	int tem = 25;
@@ -35,7 +37,7 @@ int main(){
 			perror("write .data.txt err");
 			exit(1);
 		}
-		usleep(100 * 1000); //100ms		
+		usleep(DELAY_100MS);
 	}
 	return 0;
 }
