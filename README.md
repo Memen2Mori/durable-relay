@@ -318,7 +318,7 @@ log_level         = 1
 | 3 | `pending.log` 无上限 | 长期断线可能写满磁盘 | 环形覆盖 / 阈值告警 |
 | 4 | 单数据源 | 只能采集一路 | 多线程 + 环形缓冲 |
 | 5 | 无 systemd 集成 | 崩溃后不自动重启 | 提供 `.service` 文件 |
-| 6 | 单文件实现 | `collector.c` 已近 600 行 | 拆分为 `config` / `logger` / `net` 模块 |
+| 6 | 单文件实现 | `collector.c` 已近 400 行 | 拆分为 `config` / `logger` / `net` 模块 |
 
 ---
 
