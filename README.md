@@ -207,12 +207,14 @@ cut -d, -f1 all_recv.log | sort -n | \
 ### 编译
 
 ```bash
-gcc -Wall -Wextra collector.c   -o collector
-gcc -Wall -Wextra receiver.c    -o receiver
-gcc -Wall -Wextra fake_device.c -o fake_device
+make                                  # 编译（宿主机）
+make CC=aarch64-linux-gnu-gcc         # 交叉编译到 ARM64
+make clean                            # 清理
 ```
 
-或使用 `./build.sh`。
+中间产物在 `build/`，可执行文件生成在项目根目录。
+
+不使用 make 时也可用 `./build.sh`。
 
 ### 运行（三个终端）
 
@@ -271,11 +273,13 @@ log_level         = 1
 ## 日志
 
 ```
-[2026-12-17 12:45:10] [INFO ] collector.c:145  启动连接成功
-[2026-12-17 12:45:12] [INFO ] collector.c:224  补发完成: 5416 字节, 耗时 0.62 ms
-[2026-12-17 12:50:00] [WARN ] collector.c:170  连接断开，进入重连模式
-[2026-12-17 12:50:01] [INFO ] collector.c:190  重连成功
+[2026-12-19 17:12:32] [INFO ] src/main.c:78   启动连接成功
+[2026-12-19 17:12:35] [INFO ] src/pending.c:55  补发完成: 5416 字节, 耗时 0.62 ms
+[2026-12-19 17:13:10] [WARN ] src/main.c:136  连接断开，进入重连模式
+[2026-12-19 17:13:11] [INFO ] src/main.c:99   重连成功
 ```
+
+> `文件:行号` 为编译时的相对路径，会随文件拆分变化。
 
 - 全量输出到 `stderr`
 - 支持按级别过滤
@@ -287,25 +291,47 @@ log_level         = 1
 
 ```
 .
-├── collector.c        # 采集与上报主程序
-├── collector.conf     # 配置文件（9 项参数）
-├── fake_device.c      # 数据源模拟器（测试用，支持指定间隔）
-├── receiver.c         # TCP 接收端（测试用）
-├── run_acd.sh         # 测试：场景 A（稳态）/ C（断线写盘）/ D（短断线补发）
-├── run_b.sh           # 测试：场景 B（高负载，找容量上限）
-├── run_de.sh          # 测试：场景 D + E（长断线补发）+ 完整性检查
-├── run_e_30min.sh     # 测试：长时断线（默认 30 分钟，可传秒数）
+├── src/                     # 主程序源码
+│   ├── main.c               # main + 主循环
+│   ├── config.c / .h        # 配置文件解析
+│   ├── logger.c / .h        # 分级日志
+│   ├── net.c / .h           # try_connect
+│   ├── pending.c / .h       # flush_pending
+│   └── io.c / .h            # send_all / write_all
+├── tools/                   # 测试辅助程序
+│   ├── receiver.c           # TCP 接收端
+│   └── fake_device.c        # 数据源模拟器
+├── build/                   # 编译中间产物（不纳入版本管理）
+├── collector.conf           # 配置文件（9 项参数）
+├── run_acd.sh               # 测试：场景 A / C / D
+├── run_b.sh                 # 测试：场景 B 高负载
+├── run_de.sh                # 测试：场景 D / E + 完整性检查
+├── run_e_30min.sh           # 测试：长时断线
+├── Makefile
+├── build.sh                 # 一键编译（不使用 make 时的备选）
 ├── .gitignore
-├── build.sh           # 一键编译三端
 ├── LICENSE
 └── README.md
 ```
 
+**模块依赖单向、无环：**
+
+```
+        main
+          │
+  ┌───────┼───────┬────────┐
+  ▼       ▼       ▼        ▼
+config   net   pending     io
+  │               │
+  └──────► logger ◄──┘
+```
+
 **说明：**
 
-- 三个 `.c` 文件均为单文件实现，无第三方依赖，仅使用 libc 与 POSIX 接口
-- 四个 `run_*.sh` 脚本需要在**与可执行文件相同的目录**下运行（脚本内部有 `cd "$(dirname "$0")"`）
-- `data.txt` / `pending.log` 是运行时生成的数据文件，不纳入版本管理
+- 主程序按 `config` / `logger` / `net` / `pending` / `io` 五个模块拆分，零第三方依赖，仅使用 libc 与 POSIX 接口
+- 四个 `run_*.sh` 脚本需在**与可执行文件相同的目录**下运行（脚本内部有 `cd "$(dirname "$0")"`）
+- `data.txt` / `pending.log` / `build/` 均为运行时产物，不纳入版本管理
+- 启动顺序：`fake_device`（创建 data.txt）→ `receiver` → `collector`
 
 ---
 
@@ -318,7 +344,7 @@ log_level         = 1
 | 3 | `pending.log` 无上限 | 长期断线可能写满磁盘 | 环形覆盖 / 阈值告警 |
 | 4 | 单数据源 | 只能采集一路 | 多线程 + 环形缓冲 |
 | 5 | 无 systemd 集成 | 崩溃后不自动重启 | 提供 `.service` 文件 |
-| 6 | 单文件实现 | `collector.c` 已近 400 行 | 拆分为 `config` / `logger` / `net` 模块 |
+| 6 | 数据源必须预先存在 | `collector` 启动时打不开 `data.txt` 就退出 | 改成重试等待 |
 
 ---
 
