@@ -17,3 +17,6 @@ pending.log
 fsync-lab/
 orgin/
 collector_*
+
+# 构建中间产物
+build/
