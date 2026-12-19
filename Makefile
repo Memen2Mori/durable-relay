@@ -5,7 +5,7 @@
 #   make clean                        清理
 # ============================================================
 
-CC       ?= gcc
+CC       = gcc
 CFLAGS   ?= -O2 -std=gnu11
 CFLAGS   += -Wall -Wextra -MMD -MP
 LDFLAGS  ?=
