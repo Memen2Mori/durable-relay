@@ -7,6 +7,7 @@
 #include <sys/socket.h>   /* send */
 
 #include "logger.h"
+#include "io.h"
 
 
 int flush_pending(int sockfd, int pfd){
@@ -19,27 +20,21 @@ int flush_pending(int sockfd, int pfd){
 		LOGE("flush_pending lseek 失败: %s", strerror(errno));
 		return -1;
 	}
-	while(1){
+//S11-2 begin
+	while (1) {
 		char tmp[1024];
 		ssize_t n = read(pfd, tmp, sizeof(tmp));
-		if(n < 0){
+		if (n < 0) {
 			LOGE("读缓存失败: %s", strerror(errno));
 			return -1;
-		}else if(n == 0){
-			break;
-		}
+		}else if(n == 0) break;
 
-		ssize_t off = 0;//s11 int -> ssize_t
-		while(off < n){
-			ssize_t m = send(sockfd, tmp+off, n-off, 0);
-			if(m <= 0){
-				LOGE("补发发送失败: %s", strerror(errno));
-				return -1;
-			}
-			off += m;
-			total += m;//s9
+		if (send_all(sockfd, tmp, (size_t)n) != (size_t)n) {
+			LOGE("补发发送失败: %s", strerror(errno));
+			return -1;
 		}
-	}	
+	}
+//S11-2 end	
 	if(ftruncate(pfd, 0) < 0){
 		LOGE("清空缓存失败: %s", strerror(errno));
 		return -1;
