@@ -4,7 +4,6 @@
 #include <string.h>       /* strerror */
 #include <time.h>         /* clock_gettime, struct timespec, CLOCK_MONOTONIC */
 #include <unistd.h>       /* lseek, read, ftruncate, fsync */
-#include <sys/socket.h>   /* send */
 
 #include "logger.h"
 #include "io.h"
@@ -29,7 +28,9 @@ int flush_pending(int sockfd, int pfd){
 			return -1;
 		}else if(n == 0) break;
 
-		if (send_all(sockfd, tmp, (size_t)n) != (size_t)n) {
+		size_t sent = send_all(sockfd, tmp, (size_t)n);
+		total += sent;
+		if (sent != (size_t)n) {
 			LOGE("补发发送失败: %s", strerror(errno));
 			return -1;
 		}
